@@ -26,6 +26,7 @@ An end-to-end, portfolio-grade Natural Language Processing (NLP) and Machine Lea
 19. [API Endpoints and Example Requests](#19-api-endpoints-and-example-requests)
 20. [Limitations](#20-limitations)
 21. [Future Improvements](#21-future-improvements)
+22. [Duplicate-Aware Evaluation and Final Artifact Export](#22-duplicate-aware-evaluation-and-final-artifact-export)
 
 ---
 
@@ -87,7 +88,7 @@ flowchart LR
     A["Raw Data (60,889 rows)"] --> B["Data Cleaning (60,857 retained)"]
     B --> C["EDA & N-Gram Profiling"]
     C --> D["VADER Baseline (Acc: 76.75%)"]
-    B --> E["Stratified Split (80/20)"]
+    B --> E["Original Row-Stratified Split (80/20)"]
     E --> F["TF-IDF Vectorizer (20k features)"]
     F --> G["Model Training (NB, LR, SVC)"]
     G --> H["Model Comparison (Macro F1)"]
@@ -141,7 +142,7 @@ Three distinct algorithms were evaluated:
 
 ## 12. Model Evaluation and Comparison
 
-All models and the VADER baseline were benchmarked on the identical **12,172 held-out test reviews**:
+The following table records the **original row-stratified baseline** on 12,172 held-out test reviews. A duplicate-aware evaluation is reported separately in Section 22:
 
 | Model | Accuracy | Macro Precision | Macro Recall | **Macro F1 (Primary)** | Weighted F1 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -150,7 +151,7 @@ All models and the VADER baseline were benchmarked on the identical **12,172 hel
 | **Multinomial Naive Bayes** | 85.98% | 0.5533 | 0.5407 | **0.5433** | 0.8238 |
 | **VADER Baseline (Lexicon)** | 76.38% | 0.5274 | 0.5411 | **0.5317** | 0.7797 |
 
-### Selected Champion Model: Logistic Regression (Balanced)
+### Row-Stratified Baseline Champion: Logistic Regression (Balanced)
 - **Top Macro F1 (0.6392)**: Outperforms VADER (0.5317) by **+10.75 percentage points**.
 - **Balanced Class Recall**: Achieves **76.00% recall on Negative reviews** and **48.22% recall on Neutral reviews**, preventing minority class neglect.
 - In contrast, unweighted Multinomial Naive Bayes exhibits a deceptive 85.98% accuracy by predicting Positive for nearly all samples while achieving only **1.26% recall on Neutral reviews**.
@@ -183,7 +184,7 @@ Analysis of all **2,342 incorrect test predictions** from balanced Logistic Regr
 ---
 
 ## 15. FastAPI Backend
-The production inference microservice is implemented in [`app.py`](app.py) using the Step 7 exported artifacts:
+The FastAPI inference service is implemented in [`app.py`](app.py) and loads the standard artifact paths below. **Artifact provenance:** the currently committed binary artifacts originated from the original row-stratified experiment. After running the entire notebook from top to bottom, Section 16.6 overwrites these paths with the duplicate-aware model and vectorizer, and writes `artifacts/model_metadata.json`. Until that final export cell has been executed locally and the resulting artifacts reviewed and committed, do not describe the API as serving the duplicate-aware model:
 - [`artifacts/tfidf_vectorizer.joblib`](artifacts/tfidf_vectorizer.joblib)
 - [`artifacts/logistic_regression_model.joblib`](artifacts/logistic_regression_model.joblib)
 
@@ -224,7 +225,7 @@ pip install -r requirements.txt
 ```powershell
 jupyter notebook notebooks/sentiment_analysis_clean.ipynb
 ```
-The notebook executes end-to-end, reproducing all analytical sections, EDA plots, baseline comparisons, and model evaluations.
+Run the notebook from the project root so all cells execute in order. The final Section 16.6 cell exports the duplicate-aware Logistic Regression model and its matching TF-IDF vectorizer to the artifact paths used by the API. A clean full execution has not been verified as part of this documentation update.
 
 ---
 
@@ -301,3 +302,52 @@ curl -X POST "http://127.0.0.1:8000/predict" \
 - **Aspect-Based Sentiment Analysis (ABSA)**: Deconstruct reviews into aspect-level sentiments (e.g., *Battery: Negative*, *Screen: Positive*) rather than a single document-level classification.
 - **Automated Explainability**: Integrate SHAP (SHapley Additive exPlanations) or LIME to provide token-level attribution in the API response.
 - **Containerization & CI/CD**: Package the FastAPI microservice into a multi-stage Docker container with GitHub Actions automated test suites.
+
+
+---
+
+## 22. Duplicate-Aware Evaluation and Final Artifact Export
+
+The notebook also evaluates a duplicate-aware holdout to prevent identical cleaned review text from appearing in both training and test partitions.
+
+### Duplicate audit
+
+- **18.93%** of cleaned records are duplicate text instances.
+- In the original row-stratified test partition, **20.58%** of test rows had a cleaned-text match in the training partition (2,505 of 12,172 test rows).
+- The duplicate-aware split groups on `clean_text` using `StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)`.
+- The notebook programmatically asserts that the intersection of exact cleaned text between the grouped training and test partitions is **zero**.
+
+This prevents exact-text overlap, but it does not rule out semantic similarity, paraphrase overlap, or other forms of dependence between observations.
+
+### Duplicate-aware model results
+
+The saved notebook outputs report the following results:
+
+| Model | Accuracy | Macro F1 |
+| :--- | ---: | ---: |
+| **Logistic Regression (Balanced)** | **81.68%** | **0.6349** |
+| Linear SVC (Balanced) | 84.90% | 0.6220 |
+| Multinomial Naive Bayes | 86.36% | 0.5470 |
+
+For duplicate-aware Logistic Regression, the notebook reports recall of **77.49%** for Negative, **35.28%** for Neutral, and **86.75%** for Positive reviews.
+
+### Interpretation
+
+The Logistic Regression Macro F1 changes from **0.6392** in the original row-stratified baseline to **0.6349** in the duplicate-aware evaluation, an absolute decrease of **0.0042** (approximately). Accuracy increases from **80.76%** to **81.68%**. These saved results do not indicate a large change in aggregate Macro F1, but the grouped evaluation is the more defensible primary estimate when the target is performance on review wording not seen during training.
+
+The Neutral class remains the main weakness. All targets are derived from star ratings rather than independently human-annotated textual sentiment, so the model learns to predict rating-derived categories.
+
+### Final API artifact export
+
+The notebook's historical row-stratified export cell is retained for comparison. The final Section 16.6 cell runs after the grouped-split models have been trained and:
+
+1. Saves the grouped-split TF-IDF vectorizer to `artifacts/tfidf_vectorizer.joblib`.
+2. Saves the grouped-split Logistic Regression model to `artifacts/logistic_regression_model.joblib`.
+3. Writes `artifacts/model_metadata.json` with the evaluation protocol, grouping strategy, split seed, and saved metrics.
+4. Reloads the model and vectorizer and checks prediction parity on a sample review.
+
+**Important:** The current binary model files in the repository have not been regenerated by this new final cell. Run the full notebook locally and inspect the generated artifacts before committing or deploying them. The notebook changes and source-code updates alone do not alter the binary files already tracked in GitHub.
+
+### Reproducibility and verification status
+
+The grouped-split metric values above are taken from saved notebook execution outputs. The notebook JSON and the new export cell have been structurally checked, but the notebook has not been re-executed against the raw dataset in this branch. The API tests have been added but have not been run in this environment.
