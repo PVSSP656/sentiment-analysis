@@ -82,18 +82,17 @@ The dataset contains **60,889 original records** stored in `data/raw/reviews.csv
 ---
 
 ## 6. Project Workflow
+
 ```mermaid
 flowchart LR
-    A["Raw Data (60,889 rows)"] --> B["Data Cleaning (60,857 retained)"]
-    B --> C["EDA & N-Gram Profiling"]
-    C --> D["VADER Baseline (Acc: 76.75%)"]
-    B --> E["Stratified Split (80/20)"]
-    E --> F["TF-IDF Vectorizer (20k features)"]
-    F --> G["Model Training (NB, LR, SVC)"]
-    G --> H["Model Comparison (Macro F1)"]
-    H --> I["Error Analysis (2,342 test errors)"]
-    H --> J["Business Insights"]
-    H --> K["FastAPI Service (app.py)"]
+    A[Raw Data (60,889 rows)] --> B[Data Cleaning (60,857 retained)]
+    B --> C[EDA and VADER baseline]
+    B --> D[Original stratified split]
+    D --> E[Original model benchmark]
+    E --> F[Duplicate-text overlap audit]
+    F --> G[StratifiedGroupKFold by clean_text]
+    G --> H[Grouped TF-IDF and model benchmark]
+    H --> I[Grouped artifact export]
 ```
 
 ---
@@ -141,22 +140,39 @@ Three distinct algorithms were evaluated:
 
 ## 12. Model Evaluation and Comparison
 
-All models and the VADER baseline were benchmarked on the identical **12,172 held-out test reviews**:
+This repository contains two evaluation protocols. The original random stratified split is retained as a baseline. The duplicate-aware grouped split is the preferred estimate for generalisation to previously unseen normalized review wording.
 
-| Model | Accuracy | Macro Precision | Macro Recall | **Macro F1 (Primary)** | Weighted F1 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Logistic Regression (Balanced)** | **80.76%** | **0.6194** | **0.6850** | **0.6392** | **0.8297** |
-| **Linear SVC (Balanced)** | 84.51% | 0.6249 | 0.6340 | **0.6292** | 0.8449 |
-| **Multinomial Naive Bayes** | 85.98% | 0.5533 | 0.5407 | **0.5433** | 0.8238 |
-| **VADER Baseline (Lexicon)** | 76.38% | 0.5274 | 0.5411 | **0.5317** | 0.7797 |
+### Original random stratified split (baseline)
 
-### Selected Champion Model: Logistic Regression (Balanced)
-- **Top Macro F1 (0.6392)**: Outperforms VADER (0.5317) by **+10.75 percentage points**.
-- **Balanced Class Recall**: Achieves **76.00% recall on Negative reviews** and **48.22% recall on Neutral reviews**, preventing minority class neglect.
-- In contrast, unweighted Multinomial Naive Bayes exhibits a deceptive 85.98% accuracy by predicting Positive for nearly all samples while achieving only **1.26% recall on Neutral reviews**.
+All models were evaluated on the same 12,172 held-out reviews from an 80:20 stratified random split.
 
----
+| Model | Accuracy | Macro F1 |
+| :--- | ---: | ---: |
+| Logistic Regression (Balanced) | 80.76% | 0.6392 |
+| Linear SVC (Balanced) | 84.51% | 0.6292 |
+| Multinomial Naive Bayes | 85.98% | 0.5433 |
+| VADER baseline | 76.38% | 0.5317 |
 
+### Duplicate-aware grouped evaluation (preferred)
+
+The notebook subsequently audits exact normalized-text overlap and retrains the models using `StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)`, with `clean_text` as the group. Identical cleaned review texts are kept in the same partition. The selected fold contains 48,685 training and 12,172 test rows, with zero exact-text overlap verified programmatically.
+
+| Model | Accuracy | Macro Precision | Macro Recall | Macro F1 | Weighted F1 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **Logistic Regression (Balanced)** | **81.68%** | **0.6200** | **0.6651** | **0.6349** | **0.8347** |
+| Linear SVC (Balanced) | 84.90% | 0.6240 | 0.6213 | 0.6220 | 0.8452 |
+| Multinomial Naive Bayes | 86.36% | 0.5595 | 0.5429 | 0.5470 | 0.8273 |
+
+For grouped Logistic Regression, class recall is 77.49% (Negative), 35.28% (Neutral) and 86.75% (Positive). Neutral remains the most difficult class.
+
+### Duplicate audit and interpretation
+
+- 11,520 of 60,857 cleaned records (18.93%) are duplicate text instances.
+- In the original random split, 2,505 of 12,172 test rows (20.58%) share an exact cleaned text with a training row; these correspond to 567 distinct overlapping texts.
+- 228 unique cleaned texts (0.46% of unique texts) have more than one rating-derived sentiment label.
+- Logistic Regression Macro F1 changes from 0.6392 to 0.6349 (-0.0042 using the notebook's displayed rounded values). The grouped evaluation changes the estimate modestly; it does not show that duplicate overlap explains all model performance.
+
+The target is derived from star ratings, not independent human annotation. Metrics measure agreement with rating-derived labels, not independently adjudicated sentiment ground truth.
 ## 13. Error Analysis
 Analysis of all **2,342 incorrect test predictions** from balanced Logistic Regression:
 - **Negative Error Rate**: 21.52% (391 / 1,817 reviews)
@@ -183,9 +199,11 @@ Analysis of all **2,342 incorrect test predictions** from balanced Logistic Regr
 ---
 
 ## 15. FastAPI Backend
-The production inference microservice is implemented in [`app.py`](app.py) using the Step 7 exported artifacts:
-- [`artifacts/tfidf_vectorizer.joblib`](artifacts/tfidf_vectorizer.joblib)
-- [`artifacts/logistic_regression_model.joblib`](artifacts/logistic_regression_model.joblib)
+The production inference microservice is implemented in [`app.py`](app.py) using artifacts exported from the duplicate-aware grouped experiment:
+- `artifacts/tfidf_vectorizer_grouped.joblib`
+- `artifacts/logistic_regression_model_grouped.joblib`
+
+These grouped artifacts are generated by the final cell in Section 16.6. Run the notebook through that cell before starting the API. Earlier ungrouped artifacts are retained as historical baseline files and are not loaded by the API.
 
 ### Key Features
 - Lifespan model loading on application startup.
@@ -216,7 +234,7 @@ pip install -r requirements.txt
 ```
 
 ### Dataset Note
-> The raw dataset (`data/raw/reviews.csv`) is excluded from Git to comply with repository hygiene and size best practices. To run the full notebook training workflow locally, place your local `reviews.csv` inside `data/raw/reviews.csv`. The exported model artifacts in `artifacts/` are tracked, so the FastAPI service runs immediately without needing the raw dataset.
+> The raw dataset (`data/raw/reviews.csv`) is excluded from Git to comply with repository hygiene and size best practices. To run the full notebook training workflow locally, place your local `reviews.csv` inside `data/raw/reviews.csv`. The exported model artifacts in `artifacts/` are tracked. After running the notebook's final grouped-model export cell and committing the generated artifacts, the FastAPI service can run without the raw dataset.
 
 ---
 
@@ -224,7 +242,7 @@ pip install -r requirements.txt
 ```powershell
 jupyter notebook notebooks/sentiment_analysis_clean.ipynb
 ```
-The notebook executes end-to-end, reproducing all analytical sections, EDA plots, baseline comparisons, and model evaluations.
+The notebook executes end-to-end when the raw dataset is available, reproducing the analytical sections, EDA plots, original and duplicate-aware evaluations, and the final grouped-model export.
 
 ---
 
@@ -292,6 +310,7 @@ curl -X POST "http://127.0.0.1:8000/predict" \
 - **Rating-Derived Proxy Labels**: Target labels are partitioned from star ratings, not independently verified by human linguists.
 - **Bag-of-Words Context Boundaries**: TF-IDF ignores syntactic clause structure and contrastive conjunctions (*"however"*, *"although"*), which accounts for errors in longer, mixed reviews.
 - **Category Skew**: The dataset is concentrated across 5 product verticals with unequal volume (`mobile` accounts for 37.4% while `books` is 6.4%).
+- **Grouped evaluation scope**: One fold from `StratifiedGroupKFold` is used as a duplicate-aware holdout. Results may depend on the selected fold; repeated grouped cross-validation or external validation would provide stronger evidence.
 - **Observational Findings**: N-gram complaint correlations describe observational associations, not causal hardware defect proof.
 
 ---
